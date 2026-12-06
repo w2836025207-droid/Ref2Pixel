@@ -1,0 +1,7 @@
+.local_verify/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+

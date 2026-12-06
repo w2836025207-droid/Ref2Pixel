@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ref2Pixel · Turntable</title><style>
+*{box-sizing:border-box}body{background:#10131b;color:#dbe5ec;font:16px system-ui;margin:auto;max-width:760px;padding:24px}header,footer{display:flex;align-items:center;flex-wrap:wrap;gap:18px}header{justify-content:space-between}h1{font-size:20px}button{background:#a7efce;border:0;border-radius:6px;padding:8px 18px}canvas{width:100%;height:auto;background:radial-gradient(ellipse at 50% 64%,#374052,#151922 70%);touch-action:none;cursor:grab}input{accent-color:#8ce0bb;width:96px}label{display:grid;gap:4px}</style><header><h1>Ref2Pixel / Turntable</h1><button id="play">Pause</button></header><canvas width="640" height="540" id="stage" aria-label="Drag to rotate the figure"></canvas><footer><label>Zoom<input id="zoom" type="range" min="1" max="6" step=".1" value="3.5"></label><label>Layer spacing<input id="gap" type="range" min=".4" max="1.8" step=".05" value="1"></label><label>Pitch<input id="pitch" type="range" min=".12" max=".95" step=".01" value=".31"></label></footer>
+<script>
+const ctx=stage.getContext('2d'),im=new Image(),count=@COUNT@;let angle=0,running=true,drag=null,last=0;
+play.onclick=()=>{running=!running;play.textContent=running?'Pause':'Rotate'};
+stage.onpointerdown=e=>{drag=e.clientX;stage.setPointerCapture(e.pointerId)};
+stage.onpointermove=e=>{if(drag!==null){angle+=(e.clientX-drag)*.016;drag=e.clientX}};
+stage.onpointerup=stage.onpointercancel=()=>drag=null;
+function draw(time){if(running&&drag===null)angle+=Math.min(60,time-last)*.0006;last=time;
+ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,640,540);ctx.imageSmoothingEnabled=false;
+const w=im.width,k=+zoom.value*70/Math.max(72,Math.round(count*.92)),p=+pitch.value,h=(Math.max(72,Math.round(count*.92))-1)*k*gap.value,c=Math.cos(angle),s=Math.sin(angle);
+for(let i=0;i<count;i++){ctx.setTransform(k*c,k*p*s,-k*s,k*p*c,320,270+h/2-i*h/(count-1));ctx.drawImage(im,0,i*w,w,w,-w/2,-w/2,w,w)}
+requestAnimationFrame(draw)}
+im.onload=()=>requestAnimationFrame(draw);im.src='data:image/png;base64,@DATA@';
+</script></html>
