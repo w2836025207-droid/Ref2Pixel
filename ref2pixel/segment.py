@@ -1,8 +1,10 @@
 """Separate a horizontal turn sheet using four-connected exterior fill."""
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps, ImageFilter
+from PIL import Image, ImageDraw, ImageOps
 
 VIEWS = ('front', 'side', 'back')
+VIEW_ORDERS = {3: VIEWS, 4: ('front', 'left', 'right', 'back'),
+               5: ('front', 'left', 'right', 'top', 'back')}
 
 
 def neighbors(mask):
@@ -12,9 +14,60 @@ def neighbors(mask):
                for x in range(3) if (y, x) != (1, 1))
 
 
-def segment(source, order=VIEWS):
-    if sorted(order) != sorted(VIEWS):
-        raise ValueError("order must contain front, side, back once each")
+def _remove_captions(mask):
+    """Find detached, short components under the figures before projecting columns."""
+    if not mask.any():
+        return mask
+    labels = Image.fromarray(mask.astype(np.int32)).copy()
+    pixels = labels.load()
+    # One seed per horizontal run suffices to visit every four-connected component.
+    starts = mask & ~np.pad(mask[:, :-1], ((0, 0), (1, 0)))
+    label = 1
+    for y, x in zip(*np.where(starts)):
+        if pixels[int(x), int(y)] == 1:
+            label += 1
+            ImageDraw.floodfill(labels, (int(x), int(y)), label)
+    labels = np.asarray(labels)
+    y, x = np.where(mask)
+    ids = labels[y, x]
+    areas = np.bincount(ids, minlength=label + 1)
+    top = np.full(label + 1, mask.shape[0])
+    bottom = np.zeros(label + 1, dtype=int)
+    left = np.full(label + 1, mask.shape[1])
+    right = np.zeros(label + 1, dtype=int)
+    np.minimum.at(top, ids, y)
+    np.maximum.at(bottom, ids, y)
+    np.minimum.at(left, ids, x)
+    np.maximum.at(right, ids, x)
+    heights = bottom - top + 1
+    height = heights.max()
+    figures = (heights >= .22 * height) & (areas >= .025 * areas.max())
+    if not figures.any():
+        return mask
+    short = (heights <= .14 * height) & (areas <= .055 * areas.max())
+    remove = np.zeros(label + 1, dtype=bool)
+    gap = max(2, round(.009 * height))
+    for i in np.flatnonzero(short & (areas > 0)):
+        overlap = figures & (right >= left[i]) & (left <= right[i])
+        remove[i] = overlap.any() and top[i] >= bottom[overlap].max() + gap
+    return mask & ~remove[labels]
+
+
+def _order(order):
+    if isinstance(order, str):
+        if order.strip().lower() == 'auto':
+            return None
+        order = tuple(name.strip().lower() for name in order.split(','))
+    else:
+        order = tuple(order)
+    if len(order) not in VIEW_ORDERS or set(order) != set(VIEW_ORDERS[len(order)]):
+        raise ValueError("order must be auto or a permutation of front,side,back; "
+                         "front,left,right,back; or front,left,right,top,back")
+    return order
+
+
+def segment(source, order='auto'):
+    order = _order(order)
     with Image.open(source) as im:
         if im.width * im.height > 48_000_000:
             raise ValueError("input exceeds 48 megapixels")
@@ -35,16 +88,27 @@ def segment(source, order=VIEWS):
         edge = mask & (neighbors(mask) < 8)
         mask &= ~(edge & (distance < 65))
     mask &= neighbors(mask) > 0
+    mask = _remove_captions(mask)
     a[:, :, 3] = mask * 255
     cols = mask.sum(0)
     active = np.where(cols > max(1, mask.shape[0] * .009))[0]
     if len(active) < 9:
-        raise ValueError("could not find three figures")
+        raise ValueError("could not find character views")
     groups = np.split(active, np.where(np.diff(active) > max(2, len(cols)*.004))[0]+1)
-    groups = sorted(sorted(groups, key=lambda g: cols[g].sum(), reverse=True)[:3],
-                    key=lambda g: g[0])
-    if len(groups) != 3:
-        raise ValueError("leave a visible background gap between the three views")
+    if order is None:
+        largest = max(cols[g].sum() for g in groups)
+        row_counts = [(mask[:, g].any(axis=1)).sum() for g in groups]
+        tallest = max(row_counts)
+        groups = [g for g, rows in zip(groups, row_counts)
+                  if rows >= .20 * tallest and cols[g].sum() >= .035 * largest]
+        order = VIEW_ORDERS.get(len(groups))
+        if order is None:
+            raise ValueError("expected 3, 4, or 5 views with visible background gutters")
+    else:
+        groups = sorted(sorted(groups, key=lambda g: cols[g].sum(), reverse=True)[:len(order)],
+                        key=lambda g: g[0])
+        if len(groups) != len(order):
+            raise ValueError(f"leave visible background gutters between the {len(order)} views")
     cuts = [0] + [(l[-1]+r[0])//2 for l,r in zip(groups, groups[1:])] + [len(cols)]
     views = {}
     for name, left, right, group in zip(order, cuts, cuts[1:], groups):

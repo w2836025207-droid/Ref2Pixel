@@ -1,13 +1,302 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ref2Pixel Studio</title><style>
-*{box-sizing:border-box}[hidden]{display:none!important}body{background:#10131b;color:#d9e0ea;font:16px system-ui;max-width:1000px;margin:auto;padding:4vw}h1{font-size:clamp(40px,8vw,78px);margin:0 0 24px;color:#a6e8bf;letter-spacing:-.06em}#drop{border:2px dashed #718779;padding:32px;display:block;background:#18221e;border-radius:10px;cursor:pointer}input{accent-color:#99e7b7}section{display:flex;align-items:center;flex-wrap:wrap;gap:18px;margin:20px 0}a{color:#adf2ca}iframe{border:0;width:100%;height:540px}img{image-rendering:pixelated;max-width:100%}</style><h1>Ref2Pixel</h1><label id="drop">Drop a front / side / back sheet or choose an image <input id="file" type="file" accept="image/*"></label><section><label>Quality <select id="quality"><option>retro</option><option selected>fine</option><option>master</option></select></label><label>Sprite height <input id="h" type="range" min="32" max="96" value="64"><output>64</output></label><label>Layers <input id="n" type="range" min="8" max="176" value="144"><output>144</output></label><label>Sharpness / Blur <input id="sharp" type="range" min="-1" max="2" step="0.1" value="0.5"><output>+0.5</output></label></section><p id="status" role="status"></p><section id="results" hidden><img id="walk" alt="Walk cycle"><a id="save" download="ref2pixel.zip">Download ZIP</a></section><iframe id="view" title="Interactive figure" hidden></iframe><script>
-let source,busy=false,revision=0;
-async function render(){revision++;if(!source||busy)return;busy=true;let rev;
-do{rev=revision;statusText('Rendering…');try{const r=await fetch('/render?quality='+quality.value+'&height='+h.value+'&slices='+n.value+'&sharpness='+sharp.value,{method:'POST',body:source});if(!r.ok)throw Error(await r.text());const base='/'+(await r.json()).job+'/';if(rev===revision){walk.src=base+'walk_demo.gif';view.src=base+'viewer.html';save.href=base+'assets.zip';results.hidden=view.hidden=false;statusText(source.name)}}catch(e){statusText(e.message)}}while(rev!==revision);busy=false}
-function statusText(s){document.getElementById('status').textContent=s}
-file.onchange=()=>{source=file.files[0];render()};drop.ondragover=e=>e.preventDefault();drop.ondrop=e=>{e.preventDefault();source=e.dataTransfer.files[0];render()};
-quality.onchange=()=>{const dims={retro:[48,96],fine:[64,144],master:[80,168]}[quality.value];[h,n].forEach((el,i)=>{el.value=dims[i];el.nextElementSibling.value=dims[i]});render()};
-function fmtSharp(v){const x=parseFloat(v);return (x>0?'+':'')+x.toFixed(1)+(x<0?' (blur)':x===0?' (neutral)':' (sharp)')}
-sharp.nextElementSibling.value=fmtSharp(sharp.value);
-sharp.oninput=()=>sharp.nextElementSibling.value=fmtSharp(sharp.value);sharp.onchange=render;
-for(const el of [h,n]){el.oninput=()=>el.nextElementSibling.value=el.value;el.onchange=render}
-</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ref2Pixel Studio</title>
+<style>
+  :root {color-scheme: dark; background: #10151e; color: #e4ebf4; font: 15px system-ui, sans-serif;}
+  * {box-sizing: border-box;}
+  [hidden] {display: none !important;}
+  body {margin: auto; max-width: 1180px; padding: clamp(20px, 5vw, 64px) clamp(16px, 4vw, 42px);}
+  h1 {font-size: clamp(40px, 7vw, 67px); line-height: 1; margin: 0 0 26px; color: #b1e9ca; letter-spacing: -.07em;}
+  h2 {font-size: 16px; font-weight: 620; margin: 0; letter-spacing: -.015em;}
+  button, input, select {font: inherit; accent-color: #a3e2c0;}
+  button, select, input[type="text"] {background: #263244; border: 1px solid #44546c; border-radius: 7px; color: inherit; padding: 7px 10px;}
+  button, input[type="file"]::file-selector-button {cursor: pointer;}
+  :focus-visible {outline: 2px solid #a3e2c0; outline-offset: 4px;}
+  a {color: #b6efd0;}
+  .tabs {display: flex; gap: 5px; border-bottom: 1px solid #344155; margin-bottom: 18px;}
+  .tabs button {background: transparent; border: 0; border-radius: 8px 8px 0 0; padding: 12px 20px; color: #b3c2d5;
+    border-bottom: 2px solid transparent; font-weight: 620;}
+  .tabs button[aria-selected="true"] {background: #222e39; color: #c2f0d6; border-bottom-color: #a3e2c0;}
+  .drop {display: flex; gap: 12px 24px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    border: 1px dashed #55756b; background: #192820; border-radius: 10px; padding: 16px 20px; cursor: pointer;}
+  .drop input {max-width: 100%; font-size: .86rem;}
+  .drop input::file-selector-button {background: #d5efdf; color: #142b20; border: 0; border-radius: 6px; padding: 7px 9px; margin-right: 9px;}
+  .controls {display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 16px;
+    margin: 14px 0; padding: 17px 20px; border-radius: 10px; background: #1a2230; border: 1px solid #344155;}
+  .controls label {display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px;
+    font-size: .89rem; color: #c7d2e0; min-width: 0;}
+  .controls input, .controls select {grid-column: 1 / -1; grid-row: 2; width: 100%; min-width: 0; margin: 0;}
+  .controls output {font-variant-numeric: tabular-nums; color: #b8e7d0;}
+  .character-controls {grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));}
+  .run {display: flex; flex-wrap: wrap; align-items: center; gap: 12px;}
+  .run button {background: #b6ebce; color: #12271b; font-weight: 650;}
+  .run button:disabled {opacity: .55; cursor: default;}
+  .hint {color: #bacbdc; font-size: .88rem;}
+  .drop[data-drag="true"] {border-color: #b6ebce; background: #233c30;}
+  .status {color: #bacbdc; margin: 16px 0; min-height: 1.4em; overflow-wrap: anywhere;}
+  .status:empty {display: none;}
+  .status[data-error="true"] {color: #ffc0b4;}
+  .downloads {display: flex; flex-wrap: wrap; align-items: center; gap: 18px; margin: 0 0 14px;}
+  .download {display: inline-block; background: #b6ebce; color: #12271b; border-radius: 7px;
+    text-decoration: none; padding: 9px 14px; font-weight: 650;}
+  .previews {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 14px;}
+  .preview {background: #1a2230; border: 1px solid #344155; border-radius: 10px; overflow: hidden;}
+  .preview h2 {padding: 11px 14px;}
+  img {image-rendering: pixelated; max-width: 100%; vertical-align: middle;}
+  .preview img {width: 100%; aspect-ratio: 16 / 10; object-fit: contain; background: #161e2a; border-top: 1px solid #344155;}
+  .figure-results img {max-height: 200px; border-radius: 8px; margin-bottom: 14px;}
+  iframe {width: 100%; height: 600px; border: 1px solid #344155; border-radius: 10px; margin-top: 14px; background: #121822;}
+  @media (max-width: 520px) {
+    .controls {grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 14px; gap: 13px;}
+    .drop {padding: 14px;}
+    iframe {height: 540px;}
+  }
+</style>
+</head>
+<body>
+<header><h1>Ref2Pixel</h1></header>
+<nav class="tabs" role="tablist" aria-label="Conversion mode">
+  <button id="character-tab" type="button" role="tab" aria-controls="character" aria-selected="true">Character</button>
+  <button id="scene-tab" type="button" role="tab" aria-controls="scene" aria-selected="false" tabindex="-1">Scene</button>
+</nav>
+<main>
+  <section id="character" role="tabpanel" aria-labelledby="character-tab">
+    <label id="drop" class="drop">
+      <span>Drop a 3-, 4-, or 5-view character sheet or choose an image</span>
+      <input id="file" type="file" accept="image/*">
+    </label>
+    <div class="controls character-controls">
+      <label>Export <select data-param="mode"><option value="all">2D + 3D</option><option value="2d">2D only</option><option value="3d">3D only</option></select></label>
+      <label>Quality <select id="quality" data-param="quality"><option>retro</option><option selected>fine</option><option>master</option><option>hd</option><option>ultra</option></select></label>
+      <label>Sprite height <input id="h" data-param="height" type="range" min="32" max="160" value="64"><output for="h">64</output></label>
+      <label>Layers <input id="n" data-param="slices" type="range" min="8" max="240" value="144"><output for="n">144</output></label>
+      <label>Sharpness / Blur <input id="sharp" data-param="sharpness" type="range" min="-1" max="2" step="0.1" value="0.5"><output for="sharp">+0.5</output></label>
+      <label>View order <input id="order" data-param="order" type="text" value="auto" maxlength="40"></label>
+    </div>
+    <div class="run"><button id="character-run" type="button" disabled>Render character</button>
+      <span class="hint">Use a horizontal sheet with gaps between views.</span></div>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <div id="results" class="figure-results" hidden>
+      <div class="downloads"><a id="save" class="download" download="ref2pixel.zip">Download ZIP</a>
+        <a id="sheet-save" download="spritesheet.png">Sprite sheet PNG</a>
+        <a id="turn-save" download="turnaround_8dir.png">Turnaround PNG</a></div>
+      <img id="walk" alt="Walk cycle">
+      <iframe id="view" title="Interactive figure"></iframe>
+    </div>
+  </section>
+  <section id="scene" role="tabpanel" aria-labelledby="scene-tab" hidden>
+    <label id="scene-drop" class="drop">
+      <span>Drop a scene or choose a PNG, JPG, or WebP image</span>
+      <input id="scene-file" type="file" accept="image/png,image/jpeg,image/webp">
+    </label>
+    <div class="controls">
+      <label>Export <select data-param="mode"><option value="all">2D + 3D</option><option value="2d">2D only</option><option value="3d">3D only</option></select></label>
+      <label>Width <input id="scene-width" data-param="width" type="range" min="128" max="640" value="320"><output for="scene-width">320 px</output></label>
+      <label>Colors <input id="scene-colors" data-param="colors" type="range" min="8" max="256" value="64"><output for="scene-colors">64</output></label>
+      <label>Sharpness / Blur <input id="scene-sharp" data-param="sharpness" type="range" min="-1" max="2" step="0.1" value="0.5"><output for="scene-sharp">+0.5</output></label>
+      <label>Dither <input id="scene-dither" data-param="dither" type="range" min="0" max="1" step="0.05" value="0.25"><output for="scene-dither">25%</output></label>
+      <label>3D Depth <input id="scene-depth" data-param="depth" type="range" min="0.2" max="2.5" step="0.05" value="1"><output for="scene-depth">1.00×</output></label>
+      <label>Orbit GIF <select id="scene-orbit-frames" data-param="orbit_frames">
+        <option value="0">None</option><option value="12">12 frames</option>
+        <option value="24" selected>24 frames</option><option value="48">48 frames</option></select></label>
+      <label>Depth engine <select id="scene-engine" data-param="depth_engine"><option value="auto">Auto</option><option value="ai">AI</option><option value="heuristic">Heuristic</option></select></label>
+    </div>
+    <div class="run"><button id="scene-run" type="button" disabled>Render scene</button>
+      <span class="hint">Use Heuristic depth for a fully offline render.</span></div>
+    <p id="scene-status" class="status" role="status" aria-live="polite"></p>
+    <div id="scene-results" hidden>
+      <div class="downloads">
+        <a id="scene-save" class="download" download="ref2pixel-scene.zip">Download ZIP</a>
+        <a id="scene-open" target="_blank" rel="noopener">Open viewer</a>
+        <a id="scene-png" download="scene_2d.png">2D PNG</a>
+        <a id="scene-depth-png" download="depth_map.png">Depth PNG</a>
+        <a id="scene-orbit-gif" download="scene_3d_orbit.gif">Orbit GIF</a>
+        <a id="scene-front-png" download="scene_view_front.png">Front PNG</a>
+        <a id="scene-left-png" download="scene_view_left.png">Left PNG</a>
+        <a id="scene-right-png" download="scene_view_right.png">Right PNG</a>
+        <a id="scene-high-png" download="scene_view_high.png">High-angle PNG</a>
+      </div>
+      <div class="previews">
+        <section class="preview"><h2>2D pixel scene</h2><img id="scene-2d" alt="2D pixel scene preview"></section>
+        <section class="preview"><h2>3D orbit</h2><img id="scene-orbit" alt="Animated views of the voxel relief"></section>
+      </div>
+      <iframe id="scene-view" title="Interactive scene viewer"></iframe>
+    </div>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const modes = [
+  {id: 'character', url: '/render', file: 'file', drop: 'drop', status: 'status', results: 'results',
+   links: {walk: 'walk_demo.gif', view: 'viewer.html', save: 'assets.zip',
+           'sheet-save': 'spritesheet.png', 'turn-save': 'turnaround_8dir.png'}},
+  {id: 'scene', url: '/render-scene', file: 'scene-file', drop: 'scene-drop', status: 'scene-status', results: 'scene-results',
+   links: {'scene-2d': 'scene_2d_preview.png', 'scene-orbit': 'scene_3d_orbit.gif',
+           'scene-view': 'scene_viewer.html', 'scene-open': 'scene_viewer.html', 'scene-save': 'assets.zip',
+           'scene-png': 'scene_2d.png', 'scene-depth-png': 'depth_map.png', 'scene-orbit-gif': 'scene_3d_orbit.gif',
+           'scene-front-png': 'scene_view_front.png', 'scene-left-png': 'scene_view_left.png',
+           'scene-right-png': 'scene_view_right.png', 'scene-high-png': 'scene_view_high.png'}}
+];
+const pending = new Set();
+let busy = false;
+
+function selectTab(selected, focus) {
+  for (const mode of modes) {
+    const active = mode === selected;
+    const tab = $(mode.id + '-tab');
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    $(mode.id).hidden = !active;
+    if (active && focus) tab.focus();
+  }
+}
+
+function status(mode, message, error = false) {
+  $(mode.status).textContent = message;
+  $(mode.status).dataset.error = String(error);
+}
+
+async function renderPending() {
+  if (busy) return;
+  busy = true;
+  try {
+    while (pending.size) {
+      const mode = pending.values().next().value;
+      pending.delete(mode);
+      const {revision, source} = mode;
+      const params = new URLSearchParams();
+      for (const control of mode.controls) {
+        params.set(control.dataset.param, control.value.trim() || control.defaultValue);
+      }
+      try {
+        status(mode, mode.id === 'scene' ? 'Rendering scene...' : 'Rendering character...');
+        const response = await fetch(mode.url + '?' + params, {method: 'POST', body: source})
+          .catch(() => { throw Error('Cannot reach Ref2Pixel Studio. Check that the local server is still running.'); });
+        if (!response.ok) throw Error(await response.text());
+        const report = await response.json();
+        if (revision !== mode.revision) continue;
+        const available = new Set(report.available);
+        for (const [id, name] of Object.entries(mode.links)) {
+          const element = $(id);
+          const attr = element.tagName === 'A' ? 'href' : 'src';
+          const present = available.has(name);
+          const wrapper = element.closest('.preview') || element;
+          wrapper.hidden = !present;
+          if (present) element.setAttribute(attr, '/' + report.job + '/' + name);
+          else element.removeAttribute(attr);
+        }
+        $(mode.results).hidden = false;
+        let detail = '';
+        if (report.depth_engine_used) {
+          const engine = report.depth_engine_used === 'ai' ? 'AI depth' : 'Heuristic depth';
+          detail = ' · ' + report.width + ' × ' + report.height + ' · ' + engine;
+          if (report.depth_engine_message) detail += ' (AI unavailable; used CPU fallback)';
+          $(mode.status).title = report.depth_engine_message || '';
+        } else {
+          $(mode.status).title = '';
+        }
+        status(mode, source.name + detail);
+      } catch (error) {
+        if (revision === mode.revision) {
+          const old = $(mode.results).hidden ? '' : ' Previous result is still shown below.';
+          status(mode, error.message + old, true);
+        }
+      } finally {
+        if (revision === mode.revision) mode.run.disabled = false;
+      }
+    }
+  } finally {
+    busy = false;
+  }
+}
+
+function render(mode) {
+  if (!mode.source) return;
+  mode.revision++;
+  mode.run.disabled = true;
+  pending.add(mode);
+  status(mode, busy ? 'Queued after current render...' : 'Preparing render...');
+  renderPending();
+}
+
+function settingsChanged(mode) {
+  if (!mode.source) return;
+  mode.revision++;
+  pending.delete(mode);
+  mode.run.disabled = false;
+  const old = $(mode.results).hidden ? '' : ' Previous result is still shown below.';
+  status(mode, 'Settings changed. Select Render to update.' + old);
+}
+
+function updateOutput(control) {
+  const output = control.nextElementSibling;
+  if (!output || output.tagName !== 'OUTPUT') return;
+  const value = Number(control.value);
+  const format = {
+    width: value + ' px',
+    sharpness: (value > 0 ? '+' : '') + value.toFixed(1),
+    dither: Math.round(value * 100) + '%',
+    depth: value.toFixed(2) + '×'
+  };
+  output.value = format[control.dataset.param] ?? control.value;
+}
+
+for (const [i, mode] of modes.entries()) {
+  mode.revision = 0;
+  mode.run = $(mode.id + '-run');
+  mode.run.addEventListener('click', () => render(mode));
+  const tab = $(mode.id + '-tab');
+  tab.addEventListener('click', () => selectTab(mode, false));
+  tab.addEventListener('keydown', event => {
+    const index = {ArrowLeft: 1 - i, ArrowRight: 1 - i, Home: 0, End: modes.length - 1}[event.key];
+    if (index !== undefined) { event.preventDefault(); selectTab(modes[index], true); }
+  });
+  const choose = file => {
+    if (!file) return;
+    if (!file.size || file.size > 32 * 1024 * 1024 || (file.type && !file.type.startsWith('image/'))) {
+      status(mode, 'Choose a non-empty image no larger than 32 MiB.', true);
+      return;
+    }
+    mode.source = file;
+    render(mode);
+  };
+  $(mode.file).addEventListener('change', event => {
+    choose(event.target.files[0]);
+    event.target.value = '';
+  });
+  const drop = $(mode.drop);
+  drop.addEventListener('dragover', event => {
+    event.preventDefault();
+    drop.dataset.drag = 'true';
+  });
+  drop.addEventListener('dragleave', () => { delete drop.dataset.drag; });
+  drop.addEventListener('drop', event => {
+    event.preventDefault();
+    delete drop.dataset.drag;
+    choose(event.dataTransfer.files[0]);
+  });
+  mode.controls = $(mode.id).querySelectorAll('[data-param]');
+  for (const control of mode.controls) {
+    control.addEventListener('input', () => {
+      updateOutput(control);
+      if (control.type === 'range' || control.type === 'text') settingsChanged(mode);
+    });
+    control.addEventListener('change', () => {
+      if (control.id === 'quality') {
+        const dims = {retro: [48, 96], fine: [64, 144], master: [80, 168], hd: [120, 192], ultra: [160, 240]};
+        for (const [i, id] of ['h', 'n'].entries()) {
+          $(id).value = dims[control.value][i];
+          updateOutput($(id));
+        }
+      }
+      settingsChanged(mode);
+    });
+  }
+}
+</script>
+</body>
+</html>

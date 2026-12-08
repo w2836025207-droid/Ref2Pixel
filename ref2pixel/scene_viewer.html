@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ref2Pixel Scene Viewer</title>
+<style>
+  :root {color-scheme: dark; font: 15px system-ui, sans-serif; color: #e7edf5; background: #121822;}
+  * {box-sizing: border-box;}
+  [hidden] {display: none !important;}
+  body {margin: 0; padding: clamp(12px, 3vw, 28px);}
+  main {max-width: 1360px; margin: auto;}
+  header, .controls {display: flex; align-items: center; gap: 12px 24px; flex-wrap: wrap;}
+  header {justify-content: space-between; margin-bottom: 12px;}
+  .actions {display: flex; align-items: center; gap: 8px; flex-wrap: wrap;}
+  h1 {font-size: clamp(19px, 3vw, 27px); letter-spacing: -.03em; margin: 0;}
+  .controls {margin: 14px 0 0;}
+  label {display: flex; align-items: center; gap: 9px;}
+  output {min-width: 3ch; color: #b7ead2; font-variant-numeric: tabular-nums;}
+  button, select {border: 1px solid #48576b; border-radius: 6px; padding: 7px 10px;
+    color: inherit; background: #202a39; font: inherit;}
+  input {width: clamp(80px, 16vw, 180px); accent-color: #9de2bf;}
+  :focus-visible {outline: 2px solid #9de2bf; outline-offset: 4px;}
+  #stage {height: clamp(230px, 68vh, 820px); background: #1a222f; border: 1px solid #3a485c;
+    border-radius: 12px; overflow: hidden; position: relative; touch-action: none; cursor: grab;}
+  #stage:active {cursor: grabbing;}
+  canvas {position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated;}
+  p {color: #b1c0d2; font-size: .87rem; margin: 12px 0 0;}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Scene viewer</h1><div class="actions"><label>Angle <select id="angle" disabled>
+    <option value="custom">Custom</option><option value="front">Front</option>
+    <option value="left">Left oblique</option><option value="right">Right oblique</option>
+    <option value="high">High angle</option></select></label>
+    <button id="reset" type="button">Reset view</button><button id="snapshot" type="button" disabled>Save PNG</button></div></header>
+  <div id="stage" tabindex="0" aria-label="Scene preview. Drag or use the arrow keys to rotate.">
+    <canvas id="relief" aria-label="3D voxel relief"></canvas>
+    <canvas id="parallax" aria-label="Layered parallax preview" hidden></canvas>
+  </div>
+  <div class="controls">
+    <label>Mode <select id="mode"><option value="voxel">3D Voxel</option><option value="parallax">2.5D Parallax</option></select></label>
+    <label>Lens <select id="lens"><option value="ortho">Orthographic</option><option value="perspective">Perspective</option></select></label>
+    <label>Depth <input id="depth" type="range" min="0.2" max="2.5" step="0.05"><output for="depth"></output></label>
+    <label>Zoom <input id="zoom" type="range" min="0.5" max="2.5" step="0.05" value="1"><output for="zoom"></output></label>
+  </div>
+  <p id="status" role="status">Loading scene…</p>
+  <p>Drag to orbit or use the arrow keys.</p>
+</main>
+<script>
+'use strict';
+const scene = __SCENE_DATA__;
+const $ = id => document.getElementById(id);
+const stage = $('stage'), relief = $('relief'), parallax = $('parallax');
+const angle = $('angle'), snapshot = $('snapshot'), lens = $('lens');
+const mode = $('mode'), depth = $('depth'), zoom = $('zoom'), statusLine = $('status');
+const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
+
+function loadImage(src) {
+  const image = new Image();
+  image.src = src;
+  return image.decode().then(() => image);
+}
+
+function rasterize(image, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  context.imageSmoothingEnabled = false;
+  context.drawImage(image, 0, 0, width, height);
+  return canvas;
+}
+
+function buildMesh(depthImage, width, height) {
+  const bytes = rasterize(depthImage, width, height).getContext('2d').getImageData(0, 0, width, height).data;
+  // Level zero is the underside. Level one is the top of the shared base.
+  const levels = new Uint8Array(width * height);
+  let highest = 1;
+  for (let i = 0; i < levels.length; i++) {
+    levels[i] = 1 + Math.round(bytes[i * 4] * scene.levels / 255);
+    highest = Math.max(highest, levels[i]);
+  }
+  let vertices = new Float32Array(Math.max(4096, width * height * 12));
+  let used = 0;
+  function quad(a, b, c, d, shadow, u, v) {
+    if (used + 36 > vertices.length) {
+      const larger = new Float32Array(vertices.length * 2);
+      larger.set(vertices);
+      vertices = larger;
+    }
+    for (const [x, y, z] of [a, b, c, a, c, d]) {
+      vertices[used++] = x;
+      vertices[used++] = y;
+      vertices[used++] = z;
+      vertices[used++] = (u ?? x) / width;
+      vertices[used++] = (v ?? y) / height;
+      vertices[used++] = shadow;
+    }
+  }
+  const level = (x, y) => x >= 0 && x < width && y >= 0 && y < height ? levels[y * width + x] : 0;
+  // Shadow values above 1 mark the exterior sides of the backing slab.
+  const wall = (z, lower, sideX) => (lower === 0 ? 3 : clamp((z - lower - 1) / 5, .07, 1)) + (sideX ? 4 : 0);
+  quad([0, 0, 0], [width, 0, 0], [width, height, 0], [0, height, 0], -1);
+  for (let y = 0; y < height; y++) {
+    // Adjacent caps at the same height can share a quad and its pixel texture.
+    for (let x = 0; x < width;) {
+      const z = level(x, y);
+      let end = x + 1;
+      while (end < width && level(end, y) === z) end++;
+      quad([x, y, z], [end, y, z], [end, y + 1, z], [x, y + 1, z], 0);
+      x = end;
+    }
+    for (let x = 0; x < width; x++) {
+      const z = level(x, y), u = x + .5, v = y + .5;
+      // A shared wall is exposed only from the shorter column up to this cap.
+      const left = level(x - 1, y), right = level(x + 1, y);
+      const above = level(x, y - 1), below = level(x, y + 1);
+      if (left < z) quad([x, y, left], [x, y + 1, left], [x, y + 1, z], [x, y, z], wall(z, left, true), u, v);
+      if (right < z) quad([x + 1, y, right], [x + 1, y + 1, right], [x + 1, y + 1, z], [x + 1, y, z], wall(z, right, true), u, v);
+      if (above < z) quad([x, y, above], [x + 1, y, above], [x + 1, y, z], [x, y, z], wall(z, above, false), u, v);
+      if (below < z) quad([x, y + 1, below], [x + 1, y + 1, below], [x + 1, y + 1, z], [x, y + 1, z], wall(z, below, false), u, v);
+    }
+  }
+  return {vertices: vertices.subarray(0, used), highest};
+}
+
+function voxelRenderer(pixels, depthImage) {
+  const gl = relief.getContext('webgl', {alpha: false, antialias: true});
+  if (!gl) throw Error('WebGL is unavailable.');
+  function compile(type, code) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, code);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+    return shader;
+  }
+  const program = gl.createProgram();
+  gl.attachShader(program, compile(gl.VERTEX_SHADER, `
+    attribute vec3 position;
+    attribute vec2 uv;
+    attribute float shadow;
+    uniform vec3 extent, right, up, camera;
+    uniform vec2 fit;
+    uniform float base, stepSize, zFit, perspective;
+    varying vec2 vUV;
+    varying float vShadow, vZ;
+    void main() {
+      float z = position.z == 0.0 ? 0.0 : base + (position.z - 1.0) * stepSize;
+      vec3 point = vec3(position.x - extent.x * 0.5, extent.y * 0.5 - position.y, z - extent.z * 0.5);
+      float towardsCamera = dot(camera, point);
+      gl_Position = vec4(dot(right, point) * fit.x, dot(up, point) * fit.y,
+                         -towardsCamera * zFit, 1.0 - towardsCamera * perspective);
+      vUV = uv;
+      vShadow = shadow;
+      vZ = z;
+    }`));
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    uniform sampler2D pixels;
+    uniform vec3 plinth, extent;
+    uniform float base, contactShade;
+    uniform vec2 wallPigment;
+    varying vec2 vUV;
+    varying float vShadow, vZ;
+    void main() {
+      vec3 color = texture2D(pixels, vUV).rgb;
+      if (vShadow < -0.5 || (vShadow > 0.0 && vZ < base)) {
+        color = plinth * (0.8 + 0.2 * vZ / base);
+      } else if (vShadow > 0.0) {
+        bool sideX = vShadow >= 4.0;
+        float wall = vShadow - (sideX ? 4.0 : 0.0);
+        bool exterior = wall > 1.5;
+        float nearBase = 1.0 - clamp(vZ / extent.z, 0.0, 1.0);
+        float shade = (sideX ? 0.16 : 0.10) * (1.15 + 0.45 * nearBase) + contactShade * nearBase * nearBase;
+        color *= 1.0 - (exterior ? 1.0 : wall) * shade;
+        if (exterior) {
+          float height = clamp((vZ - base) / max(0.0001, extent.z - base), 0.0, 1.0);
+          color = mix(plinth, color, wallPigment.x + wallPigment.y * sqrt(height));
+        }
+      }
+      gl_FragColor = vec4(color, 1.0);
+    }`));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+
+  // Keep the mesh interactive on very large or unusually shaped exports.
+  const resolution = Math.min(1, Math.sqrt(300000 / (pixels.width * pixels.height)),
+                              1024 / Math.max(pixels.width, pixels.height));
+  const width = Math.max(1, Math.round(pixels.width * resolution));
+  const height = Math.max(1, Math.round(pixels.height * resolution));
+  const {vertices, highest} = buildMesh(depthImage, width, height);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+  for (const [name, size, offset] of [['position', 3, 0], ['uv', 2, 12], ['shadow', 1, 20]]) {
+    const index = gl.getAttribLocation(program, name);
+    gl.enableVertexAttribArray(index);
+    gl.vertexAttribPointer(index, size, gl.FLOAT, false, 24, offset);
+  }
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const textureSource = Math.max(pixels.width, pixels.height) <= maxTexture ? pixels : rasterize(pixels, width, height);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, textureSource);
+  const names = ['extent', 'right', 'up', 'camera', 'fit', 'base', 'stepSize', 'zFit', 'plinth', 'pixels', 'wallPigment', 'contactShade', 'perspective'];
+  const uniforms = Object.fromEntries(names.map(name => [name, gl.getUniformLocation(program, name)]));
+  gl.uniform1i(uniforms.pixels, 0);
+  gl.uniform3fv(uniforms.plinth, scene.plinth.map(x => x / 255));
+  gl.uniform2fv(uniforms.wallPigment, scene.wallPigment);
+  gl.uniform1f(uniforms.contactShade, scene.contactShade);
+  gl.clearColor(...scene.stage.map(x => x / 255), 1);
+  gl.enable(gl.DEPTH_TEST);
+  const base = Math.max(1, Math.min(pixels.width, pixels.height) * scene.baseRatio) * resolution;
+  const heightScale = Math.min(pixels.width, pixels.height) * resolution * scene.reliefRatio / scene.levels;
+  return (yaw, pitch, strength, magnification, perspective) => {
+    const cw = gl.drawingBufferWidth, ch = gl.drawingBufferHeight;
+    const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
+    const dz = heightScale * strength;
+    const z = base + (highest - 1) * dz;
+    const horizontalSweep = Math.hypot(width, z);
+    const vertical = cp * height + Math.abs(sp) * horizontalSweep;
+    // Limit magnification at the near side so new perspective views fit at zoom 1.
+    const scale = (perspective ? .74 : .88) * magnification
+                  * Math.min(cw / horizontalSweep, ch / Math.max(height, vertical));
+    gl.viewport(0, 0, cw, ch);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniform3f(uniforms.extent, width, height, z);
+    gl.uniform3f(uniforms.right, cy, 0, -sy);
+    gl.uniform3f(uniforms.up, -sy * sp, cp, -cy * sp);
+    gl.uniform3f(uniforms.camera, sy * cp, sp, cy * cp);
+    gl.uniform2f(uniforms.fit, 2 * scale / cw, 2 * scale / ch);
+    gl.uniform1f(uniforms.base, base);
+    gl.uniform1f(uniforms.stepSize, dz);
+    const diagonal = Math.hypot(width, height, z);
+    gl.uniform1f(uniforms.zFit, (perspective ? 1.5 : 1.9) / diagonal);
+    gl.uniform1f(uniforms.perspective, perspective ? 1 / (2.4 * diagonal) : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 6);
+  };
+}
+
+function parallaxRenderer(pixels, layers) {
+  const context = parallax.getContext('2d', {alpha: false});
+  // Bake the tiny disocclusion fill once at source resolution, rather than
+  // blurring the entire high-DPI canvas during every pointer move.
+  const fill = document.createElement('canvas');
+  fill.width = pixels.width;
+  fill.height = pixels.height;
+  const fillContext = fill.getContext('2d', {alpha: false});
+  fillContext.filter = 'blur(1px)';
+  fillContext.drawImage(pixels, -2, -2, fill.width + 4, fill.height + 4);
+  const padding = Math.max(2, Math.min(24, Math.round(Math.min(pixels.width, pixels.height) * .07)));
+  return (yaw, pitch, strength, magnification) => {
+    const cw = parallax.width, ch = parallax.height;
+    const scale = .88 * magnification * Math.min(cw / pixels.width, ch / pixels.height);
+    const w = Math.max(1, Math.round(pixels.width * scale)), h = Math.max(1, Math.round(pixels.height * scale));
+    const x = Math.round((cw - w) / 2), y = Math.round((ch - h) / 2);
+    const margin = Math.max(2, Math.ceil(padding * scale));
+    const dx = Math.sin(yaw), dy = .65 * Math.sin(pitch);
+    const shift = margin * (.18 + .31 * (strength - .2) / 2.3) / Math.max(1, Math.abs(dx) + Math.abs(dy));
+    context.fillStyle = `rgb(${scene.stage.join(',')})`;
+    context.fillRect(0, 0, cw, ch);
+    context.save();
+    context.beginPath();
+    context.rect(x, y, w, h);
+    context.clip();
+    context.imageSmoothingEnabled = true;
+    context.drawImage(fill, x - margin, y - margin, w + 2 * margin, h + 2 * margin);
+    context.imageSmoothingEnabled = false;
+    layers.forEach((layer, i) => {
+      const travel = (i - 1.5) / 1.5 * shift;
+      context.drawImage(layer, x - margin + Math.round(dx * travel), y - margin + Math.round(dy * travel),
+                        w + 2 * margin, h + 2 * margin);
+    });
+    context.restore();
+  };
+}
+
+async function start() {
+  const [pixels, depthImage, ...layers] = await Promise.all([scene.pixels, scene.depth, ...scene.layers].map(loadImage));
+  const drawParallax = parallaxRenderer(pixels, layers);
+  let drawVoxel;
+  let yaw, pitch, pointer, requested, saving;
+  function fallback(message) {
+    drawVoxel = null;
+    mode.options[0].disabled = true;
+    mode.value = 'parallax';
+    statusLine.hidden = false;
+    statusLine.textContent = message + ' Parallax preview is available.';
+    invalidate();
+  }
+  try {
+    drawVoxel = voxelRenderer(pixels, depthImage);
+    statusLine.hidden = true;
+  } catch (error) {
+    fallback('The browser could not start WebGL.');
+  }
+  relief.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    fallback('The browser lost its WebGL context.');
+  });
+  relief.addEventListener('webglcontextrestored', () => {
+    try {
+      drawVoxel = voxelRenderer(pixels, depthImage);
+      mode.options[0].disabled = false;
+      statusLine.hidden = true;
+      invalidate();
+    } catch (error) {
+      fallback('The browser could not restore WebGL.');
+    }
+  });
+
+  function invalidate() {
+    if (requested) return;
+    requested = requestAnimationFrame(() => {
+      requested = 0;
+      const voxel = mode.value === 'voxel' && drawVoxel;
+      relief.hidden = !voxel;
+      parallax.hidden = Boolean(voxel);
+      lens.disabled = !voxel;
+      const canvas = voxel ? relief : parallax;
+      // Bound fill rate on large/high-DPI displays; logical canvas fit is unchanged.
+      const density = Math.min(2, window.devicePixelRatio || 1,
+                               Math.sqrt(2300000 / Math.max(1, stage.clientWidth * stage.clientHeight)));
+      const w = Math.max(1, Math.round(stage.clientWidth * density));
+      const h = Math.max(1, Math.round(stage.clientHeight * density));
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      for (const control of [depth, zoom]) control.nextElementSibling.value = Number(control.value).toFixed(2) + '×';
+      (voxel || drawParallax)(yaw, pitch, Number(depth.value), Number(zoom.value), lens.value === 'perspective');
+      if (saving) {
+        saving = false;
+        // Capture in the same frame, before WebGL discards the presented buffer.
+        canvas.toBlob(blob => {
+          snapshot.disabled = false;
+          if (!blob) {
+            statusLine.hidden = false;
+            statusLine.textContent = 'This browser could not save the preview as PNG.';
+            return;
+          }
+          const a = document.createElement('a');
+          const url = URL.createObjectURL(blob);
+          a.href = url;
+          a.download = 'ref2pixel-scene-preview.png';
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }, 'image/png');
+      }
+    });
+  }
+  function rotate(dx, dy) {
+    angle.value = 'custom';
+    yaw = (yaw + dx) % (2 * Math.PI);
+    pitch = clamp(pitch + dy, -Math.PI * .47, Math.PI * .47);
+    invalidate();
+  }
+  stage.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || pointer !== undefined) return;
+    pointer = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    stage.setPointerCapture(pointer.id);
+  });
+  stage.addEventListener('pointermove', event => {
+    if (event.pointerId !== pointer?.id) return;
+    rotate((event.clientX - pointer.x) * .009, (event.clientY - pointer.y) * .009);
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+  });
+  stage.addEventListener('lostpointercapture', () => { pointer = undefined; });
+  stage.addEventListener('keydown', event => {
+    const delta = {ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, -.12], ArrowDown: [0, .12]}[event.key];
+    if (delta) { event.preventDefault(); rotate(...delta); }
+  });
+  const poses = {front: [0, 0], left: [-33, 12], right: [33, 12], high: [-29, 37]};
+  angle.disabled = snapshot.disabled = false;
+  angle.addEventListener('change', () => {
+    const pose = poses[angle.value];
+    if (!pose) return;
+    [yaw, pitch] = pose.map(value => value * Math.PI / 180);
+    invalidate();
+  });
+  snapshot.addEventListener('click', () => {
+    snapshot.disabled = true;
+    saving = true;
+    invalidate();
+  });
+  mode.addEventListener('change', invalidate);
+  lens.addEventListener('change', invalidate);
+  depth.addEventListener('input', invalidate);
+  zoom.addEventListener('input', invalidate);
+  function reset() {
+    angle.value = 'custom';
+    yaw = -.40;
+    pitch = .26;
+    depth.value = scene.strength;
+    lens.value = 'ortho';
+    zoom.value = 1;
+    invalidate();
+  }
+  $('reset').addEventListener('click', reset);
+  new ResizeObserver(invalidate).observe(stage);
+  reset();
+}
+start().catch(() => { statusLine.textContent = 'The embedded scene could not be opened.'; });
+</script>
+</body>
+</html>

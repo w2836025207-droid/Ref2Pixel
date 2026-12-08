@@ -4,12 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ref2pixel"
-version = "1.0.0"
-description = "Turn character reference sheets into animated sprites and layered pixel figures"
+version = "1.2.0"
+description = "Turn reference images into animated sprites, pixel scenes, and 3D reliefs"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["Pillow>=10", "numpy>=1.24"]
 license = "MIT"
+
+[project.optional-dependencies]
+ai = ["onnxruntime>=1.17"]
 
 [project.scripts]
 ref2pixel = "ref2pixel.cli:main"
